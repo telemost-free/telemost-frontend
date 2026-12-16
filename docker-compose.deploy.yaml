@@ -1,0 +1,5 @@
+services:
+  frontend:
+    image: telemost-frontend:latest
+    ports:
+      - "80:80"
