@@ -1,0 +1,67 @@
+export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+
+export interface RoomInfo {
+  id: string;
+  has_password: boolean;
+  max_participants: number;
+  created_at: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+  } catch {
+    throw new ApiError(0, "Не удалось соединиться с сервером");
+  }
+  if (!response.ok) {
+    let message = "Ошибка сервера";
+    try {
+      const data = await response.json();
+      if (data && typeof data.detail === "string") {
+        message = data.detail;
+      }
+    } catch {}
+    throw new ApiError(response.status, message);
+  }
+  return response.json() as Promise<T>;
+}
+
+export function createRoom(password?: string): Promise<RoomInfo> {
+  return request<RoomInfo>("/api/rooms", {
+    method: "POST",
+    body: JSON.stringify(password ? { password } : {}),
+  });
+}
+
+export function getRoom(roomId: string): Promise<RoomInfo> {
+  return request<RoomInfo>(`/api/rooms/${encodeURIComponent(roomId)}`);
+}
+
+export async function checkRoomPassword(roomId: string, password: string): Promise<boolean> {
+  const result = await request<{ valid: boolean }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/password-check`,
+    { method: "POST", body: JSON.stringify({ password }) },
+  );
+  return result.valid;
+}
+
+export function roomWebSocketUrl(roomId: string): string {
+  const url = new URL(API_URL);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.pathname = `/ws/rooms/${encodeURIComponent(roomId)}`;
+  url.search = "";
+  return url.toString();
+}
