@@ -17,7 +17,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build Docker Image
-        run: docker buildx build --platform linux/amd64 -t telemost-frontend:latest --build-arg VITE_API_URL="${{ secrets.VITE_API_URL }}" --load .
+        run: docker buildx build --platform linux/amd64 -t telemost-frontend:latest --load .
 
       - name: Setup SSH
         env:

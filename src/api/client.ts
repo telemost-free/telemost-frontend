@@ -1,4 +1,4 @@
-export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+export const API_URL = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
 
 export interface RoomInfo {
   id: string;
@@ -59,7 +59,7 @@ export async function checkRoomPassword(roomId: string, password: string): Promi
 }
 
 export function roomWebSocketUrl(roomId: string): string {
-  const url = new URL(API_URL);
+  const url = API_URL ? new URL(API_URL) : new URL(window.location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = `/ws/rooms/${encodeURIComponent(roomId)}`;
   url.search = "";
