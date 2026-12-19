@@ -49,9 +49,9 @@ src/
   main.tsx             точка входа, BrowserRouter
   App.tsx              маршруты: / и /room/:id
   styles.css           стили
-  api/client.ts        REST-клиент комнат и вычисление URL WebSocket
+  api/client.ts        REST-клиент комнат, ICE-серверов и вычисление URL WebSocket
   lib/signaling.ts     типы сообщений сигналинга и отправка
-  lib/webrtc.ts        ICE-серверы (публичный STUN) и предпочтение VP8
+  lib/webrtc.ts        предпочтение VP8
   lib/sound.ts         звуковой сигнал входа участника (WebAudio)
   pages/HomePage.tsx   создание встречи с опциональным паролем
   pages/RoomPage.tsx   загрузка комнаты, проверка пароля, лобби, звонок
