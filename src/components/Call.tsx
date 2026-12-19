@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { roomWebSocketUrl } from "../api/client";
+import { getIceServers, roomWebSocketUrl } from "../api/client";
 import { ParticipantInfo, sendSignal, SignalingServerMessage } from "../lib/signaling";
 import { playJoinBeep } from "../lib/sound";
-import { ICE_SERVERS, preferVp8 } from "../lib/webrtc";
+import { preferVp8 } from "../lib/webrtc";
 
 interface Props {
   roomId: string;
@@ -37,6 +37,7 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
   const remoteVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const iceServersRef = useRef<RTCIceServer[]>([]);
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
@@ -71,7 +72,7 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
     const existing = pcsRef.current.get(peerId);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
     pcsRef.current.set(peerId, pc);
 
     for (const track of stream.getTracks()) {
@@ -127,99 +128,115 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
   }
 
   useEffect(() => {
-    const ws = new WebSocket(roomWebSocketUrl(roomId));
-    wsRef.current = ws;
+    let cancelled = false;
+    let activeSocket: WebSocket | null = null;
 
-    ws.onopen = () => {
-      sendSignal(ws, {
-        type: "join",
-        display_name: displayName,
-        password: password || undefined,
-      });
-    };
-
-    ws.onmessage = async (event) => {
-      let message: SignalingServerMessage;
+    async function connect() {
       try {
-        message = JSON.parse(event.data) as SignalingServerMessage;
+        iceServersRef.current = await getIceServers();
       } catch {
-        return;
+        // не удалось получить ICE-серверы — останутся только локальные кандидаты
       }
-      if (!message || typeof message !== "object") return;
+      if (cancelled) return;
 
-      switch (message.type) {
-        case "joined": {
-          message.participants.forEach(addPeer);
-          for (const participant of message.participants) {
-            await makeOffer(participant.participant_id);
-          }
-          break;
+      const ws = new WebSocket(roomWebSocketUrl(roomId));
+      activeSocket = ws;
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        sendSignal(ws, {
+          type: "join",
+          display_name: displayName,
+          password: password || undefined,
+        });
+      };
+
+      ws.onmessage = async (event) => {
+        let message: SignalingServerMessage;
+        try {
+          message = JSON.parse(event.data) as SignalingServerMessage;
+        } catch {
+          return;
         }
-        case "participant-joined": {
-          addPeer(message.participant);
-          showNotice(`${message.participant.display_name || "Участник"} присоединился к встрече`);
-          playJoinBeep();
-          break;
-        }
-        case "participant-left": {
-          closePeer(message.participant_id);
-          setPeers((prev) => prev.filter((peer) => peer.id !== message.participant_id));
-          showNotice("Участник покинул встречу");
-          break;
-        }
-        case "offer": {
-          const peerId = message.from;
-          const pc = createPeer(peerId);
-          setPeers((prev) => {
-            if (prev.some((p) => p.id === peerId)) return prev;
-            return [...prev, { id: peerId, name: "Участник", stream: null }];
-          });
-          await pc.setRemoteDescription(message.sdp);
-          await flushIce(peerId, pc);
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          if (wsRef.current) {
-            sendSignal(wsRef.current, { type: "answer", to: peerId, sdp: answer });
-          }
-          break;
-        }
-        case "answer": {
-          const pc = pcsRef.current.get(message.from);
-          if (!pc) break;
-          await pc.setRemoteDescription(message.sdp);
-          await flushIce(message.from, pc);
-          break;
-        }
-        case "ice-candidate": {
-          const peerId = message.from;
-          const pc = pcsRef.current.get(peerId);
-          if (pc && pc.remoteDescription) {
-            try {
-              await pc.addIceCandidate(message.candidate);
-            } catch {
-              // кандидат мог устареть
+        if (!message || typeof message !== "object") return;
+
+        switch (message.type) {
+          case "joined": {
+            message.participants.forEach(addPeer);
+            for (const participant of message.participants) {
+              await makeOffer(participant.participant_id);
             }
-          } else {
-            const queue = pendingIceRef.current.get(peerId) ?? [];
-            queue.push(message.candidate);
-            pendingIceRef.current.set(peerId, queue);
+            break;
           }
-          break;
+          case "participant-joined": {
+            addPeer(message.participant);
+            showNotice(`${message.participant.display_name || "Участник"} присоединился к встрече`);
+            playJoinBeep();
+            break;
+          }
+          case "participant-left": {
+            closePeer(message.participant_id);
+            setPeers((prev) => prev.filter((peer) => peer.id !== message.participant_id));
+            showNotice("Участник покинул встречу");
+            break;
+          }
+          case "offer": {
+            const peerId = message.from;
+            const pc = createPeer(peerId);
+            setPeers((prev) => {
+              if (prev.some((p) => p.id === peerId)) return prev;
+              return [...prev, { id: peerId, name: "Участник", stream: null }];
+            });
+            await pc.setRemoteDescription(message.sdp);
+            await flushIce(peerId, pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            if (wsRef.current) {
+              sendSignal(wsRef.current, { type: "answer", to: peerId, sdp: answer });
+            }
+            break;
+          }
+          case "answer": {
+            const pc = pcsRef.current.get(message.from);
+            if (!pc) break;
+            await pc.setRemoteDescription(message.sdp);
+            await flushIce(message.from, pc);
+            break;
+          }
+          case "ice-candidate": {
+            const peerId = message.from;
+            const pc = pcsRef.current.get(peerId);
+            if (pc && pc.remoteDescription) {
+              try {
+                await pc.addIceCandidate(message.candidate);
+              } catch {
+                // кандидат мог устареть
+              }
+            } else {
+              const queue = pendingIceRef.current.get(peerId) ?? [];
+              queue.push(message.candidate);
+              pendingIceRef.current.set(peerId, queue);
+            }
+            break;
+          }
+          case "error": {
+            setCallError(signalingErrorText(message.code, message.message));
+            break;
+          }
         }
-        case "error": {
-          setCallError(signalingErrorText(message.code, message.message));
-          break;
-        }
-      }
-    };
+      };
 
-    ws.onclose = () => {
-      wsRef.current = null;
-    };
+      ws.onclose = () => {
+        wsRef.current = null;
+      };
+    }
+
+    void connect();
 
     return () => {
+      cancelled = true;
       wsRef.current = null;
-      ws.close();
+      activeSocket?.close();
       for (const peerId of Array.from(pcsRef.current.keys())) {
         closePeer(peerId);
       }

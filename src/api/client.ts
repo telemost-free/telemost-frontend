@@ -58,6 +58,21 @@ export async function checkRoomPassword(roomId: string, password: string): Promi
   return result.valid;
 }
 
+interface IceServerInfo {
+  urls: string[];
+  username: string | null;
+  credential: string | null;
+}
+
+export async function getIceServers(): Promise<RTCIceServer[]> {
+  const data = await request<{ ice_servers: IceServerInfo[] }>("/api/ice-servers");
+  return data.ice_servers.map((server) => ({
+    urls: server.urls,
+    ...(server.username ? { username: server.username } : {}),
+    ...(server.credential ? { credential: server.credential } : {}),
+  }));
+}
+
 export function roomWebSocketUrl(roomId: string): string {
   const url = API_URL ? new URL(API_URL) : new URL(window.location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

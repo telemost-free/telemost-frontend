@@ -1,7 +1,3 @@
-export const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-];
-
 export function preferVp8(pc: RTCPeerConnection): void {
   const Sender = window.RTCRtpSender;
   if (!Sender || typeof Sender.getCapabilities !== "function") return;
