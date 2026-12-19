@@ -1,0 +1,172 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ApiError,
+  CallHistoryItem,
+  getCallHistory,
+  getMe,
+  logout,
+  UserInfo,
+  yandexLoginUrl,
+} from "../api/client";
+
+function formatDate(iso: string): string {
+  const date = new Date(iso);
+  return date.toLocaleString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours} ч ${minutes} мин ${secs} с`;
+  }
+  if (minutes > 0) {
+    return `${minutes} мин ${secs} с`;
+  }
+  return `${secs} с`;
+}
+
+export default function AccountPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [calls, setCalls] = useState<CallHistoryItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    if (searchParams.get("auth_error")) {
+      setError("Не удалось войти через Яндекс. Попробуйте ещё раз.");
+    }
+    async function load() {
+      try {
+        const current = await getMe();
+        if (cancelled) return;
+        if (!current) {
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+        setUser(current);
+        const history = await getCallHistory();
+        if (cancelled) return;
+        setCalls(history);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof ApiError ? err.message : "Не удалось загрузить историю звонков");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams]);
+
+  async function handleLogout() {
+    try {
+      await logout();
+      navigate("/");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Не удалось выйти");
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="card">
+          <p>Загрузка личного кабинета…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="page">
+        <div className="card">
+          <h1>Личный кабинет</h1>
+          <p>Чтобы видеть историю своих звонков, войдите через Яндекс.</p>
+          {error && <p className="error">{error}</p>}
+          <a className="button-link" href={yandexLoginUrl()}>
+            Войти через Яндекс
+          </a>
+          <button type="button" className="secondary" onClick={() => navigate("/")}>
+            На главную
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page account-page">
+      <div className="card account-header">
+        <div className="account-user">
+          {user.avatar_url ? (
+            <img className="avatar" src={user.avatar_url} alt="" />
+          ) : (
+            <div className="avatar avatar-placeholder">
+              {user.display_name.slice(0, 1).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <h1>{user.display_name}</h1>
+            {user.email && <p>{user.email}</p>}
+          </div>
+        </div>
+        <div className="account-actions">
+          <button type="button" className="secondary" onClick={() => navigate("/")}>
+            На главную
+          </button>
+          <button type="button" className="secondary" onClick={handleLogout}>
+            Выйти
+          </button>
+        </div>
+      </div>
+
+      <div className="card account-history">
+        <h1>История звонков</h1>
+        {error && <p className="error">{error}</p>}
+        {calls.length === 0 ? (
+          <p>Звонков пока нет. Создайте встречу на главной странице — она появится здесь.</p>
+        ) : (
+          <ul className="call-list">
+            {calls.map((call) => (
+              <li className="call-item" key={call.room_id}>
+                <div className="call-item-head">
+                  <strong>{formatDate(call.created_at)}</strong>
+                  <span className={`badge ${call.status}`}>
+                    {call.status === "active" ? "Идёт сейчас" : "Завершён"}
+                  </span>
+                </div>
+                <div className="call-item-meta">
+                  <span>Длительность: {formatDuration(call.duration_seconds)}</span>
+                  <span>
+                    Участники:{" "}
+                    {call.participants.length > 0
+                      ? call.participants.map((p) => p.display_name).join(", ")
+                      : "никто не подключался"}
+                  </span>
+                  {call.has_password && <span>Комната с паролем</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

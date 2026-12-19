@@ -20,6 +20,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       ...init,
     });
@@ -35,6 +36,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
     } catch {}
     throw new ApiError(response.status, message);
+  }
+  if (response.status === 204) {
+    return undefined as T;
   }
   return response.json() as Promise<T>;
 }
@@ -79,4 +83,48 @@ export function roomWebSocketUrl(roomId: string): string {
   url.pathname = `/ws/rooms/${encodeURIComponent(roomId)}`;
   url.search = "";
   return url.toString();
+}
+
+export interface UserInfo {
+  id: number;
+  display_name: string;
+  email: string | null;
+  avatar_url: string | null;
+}
+
+export interface CallParticipant {
+  display_name: string;
+  joined_at: string;
+  left_at: string | null;
+}
+
+export interface CallHistoryItem {
+  room_id: string;
+  created_at: string;
+  has_password: boolean;
+  status: "active" | "finished";
+  duration_seconds: number;
+  participants: CallParticipant[];
+}
+
+export function yandexLoginUrl(): string {
+  return `${API_URL}/api/auth/yandex/login`;
+}
+
+export async function getMe(): Promise<UserInfo | null> {
+  try {
+    return await request<UserInfo>("/api/auth/me");
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null;
+    throw err;
+  }
+}
+
+export function logout(): Promise<void> {
+  return request<void>("/api/auth/logout", { method: "POST" });
+}
+
+export async function getCallHistory(): Promise<CallHistoryItem[]> {
+  const data = await request<{ calls: CallHistoryItem[] }>("/api/account/calls");
+  return data.calls;
 }

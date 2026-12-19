@@ -6,5 +6,10 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    proxy: {
+      "/api": "http://localhost:8000",
+      "/ws": { target: "ws://localhost:8000", ws: true },
+      "/health": "http://localhost:8000",
+    },
   },
 });
