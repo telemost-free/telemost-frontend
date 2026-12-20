@@ -45,10 +45,99 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
+function formatTimestamp(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${minutes}:${secs.toString().padStart(2, "0")}`;
+}
+
 function recordingStatusText(status: string): string {
   if (status === "uploaded") return "Готова";
   if (status === "pending") return "Ожидает загрузки";
   return status;
+}
+
+function summaryStatusText(status: RecordingItem["summary_status"]): string {
+  if (status === "processing") return "Готовится";
+  if (status === "done") return "Готово";
+  if (status === "failed") return "Ошибка";
+  return "Нет";
+}
+
+interface RecordingEntryProps {
+  recording: RecordingItem;
+  playing: { id: string; url: string } | null;
+  busy: boolean;
+  onPlay: (recording: RecordingItem) => void;
+  onDelete: (recording: RecordingItem) => void;
+}
+
+function RecordingEntry({ recording, playing, busy, onPlay, onDelete }: RecordingEntryProps) {
+  const transcript = recording.transcript;
+  return (
+    <li className="call-item recording-item">
+      <div className="recording-item-head">
+        <strong>{formatDate(recording.uploaded_at ?? recording.created_at)}</strong>
+        <span className={`badge ${recording.status}`}>
+          {recordingStatusText(recording.status)}
+        </span>
+      </div>
+      <div className="call-item-meta">
+        <span>Размер: {formatSize(recording.size_bytes)}</span>
+        {recording.content_type && <span>{recording.content_type}</span>}
+        <span>Расшифровка: {summaryStatusText(recording.summary_status)}</span>
+      </div>
+      {playing?.id === recording.id && <audio controls autoPlay src={playing.url} />}
+      {recording.summary_status === "processing" && (
+        <p className="recording-note">Расшифровка и краткое содержание готовятся…</p>
+      )}
+      {recording.summary_status === "failed" && (
+        <p className="error">
+          Не удалось подготовить расшифровку
+          {recording.summary_error ? `: ${recording.summary_error}` : ""}
+        </p>
+      )}
+      {recording.summary && (
+        <div className="recording-summary">
+          <h3>Краткое содержание</h3>
+          <p>{recording.summary}</p>
+        </div>
+      )}
+      {transcript && (transcript.text || transcript.segments.length > 0) && (
+        <details className="recording-transcript">
+          <summary>Расшифровка</summary>
+          {transcript.segments.length > 0 ? (
+            <ol>
+              {transcript.segments.map((segment, index) => (
+                <li key={index}>
+                  <span className="transcript-time">{formatTimestamp(segment.start)}</span>
+                  {segment.text}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>{transcript.text}</p>
+          )}
+        </details>
+      )}
+      <div className="recording-item-actions">
+        {recording.status === "uploaded" && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => onPlay(recording)}
+          >
+            {busy ? "Загрузка…" : "Прослушать"}
+          </button>
+        )}
+        <button type="button" className="danger" disabled={busy} onClick={() => onDelete(recording)}>
+          Удалить
+        </button>
+      </div>
+    </li>
+  );
 }
 
 export default function AccountPage() {
@@ -126,6 +215,12 @@ export default function AccountPage() {
     try {
       await deleteRecording(recording.id);
       setRecordings((prev) => prev.filter((item) => item.id !== recording.id));
+      setCalls((prev) =>
+        prev.map((call) => ({
+          ...call,
+          recordings: call.recordings.filter((item) => item.id !== recording.id),
+        })),
+      );
       setPlaying((prev) => (prev?.id === recording.id ? null : prev));
     } catch (err) {
       setRecordingError(err instanceof ApiError ? err.message : "Не удалось удалить запись");
@@ -162,6 +257,11 @@ export default function AccountPage() {
     );
   }
 
+  const attachedRecordingIds = new Set(
+    calls.flatMap((call) => call.recordings.map((recording) => recording.id)),
+  );
+  const orphanRecordings = recordings.filter((recording) => !attachedRecordingIds.has(recording.id));
+
   return (
     <div className="page account-page">
       <div className="card account-header">
@@ -191,6 +291,7 @@ export default function AccountPage() {
       <div className="card account-history">
         <h1>История звонков</h1>
         {error && <p className="error">{error}</p>}
+        {recordingError && <p className="error">{recordingError}</p>}
         {calls.length === 0 ? (
           <p>Звонков пока нет. Создайте встречу на главной странице — она появится здесь.</p>
         ) : (
@@ -213,60 +314,43 @@ export default function AccountPage() {
                   </span>
                   {call.has_password && <span>Комната с паролем</span>}
                 </div>
+                {call.recordings.length > 0 && (
+                  <ul className="call-list call-recordings">
+                    {call.recordings.map((recording) => (
+                      <RecordingEntry
+                        key={recording.id}
+                        recording={recording}
+                        playing={playing}
+                        busy={busyRecordingId === recording.id}
+                        onPlay={(item) => void handlePlayRecording(item)}
+                        onDelete={(item) => void handleDeleteRecording(item)}
+                      />
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ul>
         )}
       </div>
 
-      <div className="card account-recordings">
-        <h1>Записи встреч</h1>
-        {recordingError && <p className="error">{recordingError}</p>}
-        {recordings.length === 0 ? (
-          <p>Записей пока нет. Во время встречи нажмите «Начать запись» — запись появится здесь.</p>
-        ) : (
+      {orphanRecordings.length > 0 && (
+        <div className="card account-recordings">
+          <h1>Записи встреч</h1>
           <ul className="call-list">
-            {recordings.map((recording) => {
-              const busy = busyRecordingId === recording.id;
-              return (
-                <li className="call-item recording-item" key={recording.id}>
-                  <div className="recording-item-head">
-                    <strong>{formatDate(recording.uploaded_at ?? recording.created_at)}</strong>
-                    <span className={`badge ${recording.status}`}>
-                      {recordingStatusText(recording.status)}
-                    </span>
-                  </div>
-                  <div className="call-item-meta">
-                    <span>Размер: {formatSize(recording.size_bytes)}</span>
-                    {recording.content_type && <span>{recording.content_type}</span>}
-                  </div>
-                  {playing?.id === recording.id && <audio controls autoPlay src={playing.url} />}
-                  <div className="recording-item-actions">
-                    {recording.status === "uploaded" && (
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => void handlePlayRecording(recording)}
-                      >
-                        {busy ? "Загрузка…" : "Прослушать"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={busy}
-                      onClick={() => void handleDeleteRecording(recording)}
-                    >
-                      Удалить
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
+            {orphanRecordings.map((recording) => (
+              <RecordingEntry
+                key={recording.id}
+                recording={recording}
+                playing={playing}
+                busy={busyRecordingId === recording.id}
+                onPlay={(item) => void handlePlayRecording(item)}
+                onDelete={(item) => void handleDeleteRecording(item)}
+              />
+            ))}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

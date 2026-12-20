@@ -98,6 +98,19 @@ export interface CallParticipant {
   left_at: string | null;
 }
 
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface Transcript {
+  language: string | null;
+  duration: number | null;
+  text: string;
+  segments: TranscriptSegment[];
+}
+
 export interface CallHistoryItem {
   room_id: string;
   created_at: string;
@@ -105,6 +118,7 @@ export interface CallHistoryItem {
   status: "active" | "finished";
   duration_seconds: number;
   participants: CallParticipant[];
+  recordings: RecordingItem[];
 }
 
 export function yandexLoginUrl(): string {
@@ -137,6 +151,11 @@ export interface RecordingItem {
   size_bytes: number;
   created_at: string;
   uploaded_at: string | null;
+  transcript: Transcript | null;
+  summary: string | null;
+  summary_status: "none" | "processing" | "done" | "failed";
+  summary_error: string | null;
+  summary_updated_at: string | null;
 }
 
 export interface RecordingCreated extends RecordingItem {
