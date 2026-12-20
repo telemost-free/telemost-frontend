@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
@@ -10,6 +10,7 @@ import {
   getRecordings,
   logout,
   RecordingItem,
+  Transcript,
   UserInfo,
   yandexLoginUrl,
 } from "../api/client";
@@ -65,16 +66,190 @@ function summaryStatusText(status: RecordingItem["summary_status"]): string {
   return "Нет";
 }
 
+const INLINE_PATTERN = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\d{1,2}:\d{2}(?::\d{2})?\])/g;
+
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  const parts = text.split(INLINE_PATTERN);
+  const nodes: ReactNode[] = [];
+  parts.forEach((part, index) => {
+    if (!part) return;
+    const key = `${keyPrefix}-${index}`;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      nodes.push(<strong key={key}>{part.slice(2, -2)}</strong>);
+    } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      nodes.push(<code key={key}>{part.slice(1, -1)}</code>);
+    } else if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      nodes.push(<em key={key}>{part.slice(1, -1)}</em>);
+    } else if (/^\[\d{1,2}:\d{2}(?::\d{2})?\]$/.test(part)) {
+      nodes.push(
+        <span className="summary-time" key={key}>
+          {part.slice(1, -1)}
+        </span>,
+      );
+    } else {
+      nodes.push(<span key={key}>{part}</span>);
+    }
+  });
+  return nodes;
+}
+
+interface ListState {
+  ordered: boolean;
+  items: string[];
+}
+
+function renderMarkdown(source: string): ReactNode {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const blocks: ReactNode[] = [];
+  let paragraph: string[] = [];
+  let list: ListState | null = null;
+
+  const flushParagraph = () => {
+    if (paragraph.length === 0) return;
+    const text = paragraph.join(" ");
+    const key = `p-${blocks.length}`;
+    blocks.push(<p key={key}>{renderInline(text, key)}</p>);
+    paragraph = [];
+  };
+
+  const flushList = () => {
+    const current = list;
+    if (!current) return;
+    const key = `list-${blocks.length}`;
+    const items = current.items.map((item, index) => (
+      <li key={`${key}-${index}`}>{renderInline(item, `${key}-${index}`)}</li>
+    ));
+    blocks.push(current.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>);
+    list = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const key = `h-${blocks.length}`;
+      const content = renderInline(heading[2], key);
+      const level = heading[1].length;
+      if (level === 1) {
+        blocks.push(<h3 key={key}>{content}</h3>);
+      } else if (level === 2) {
+        blocks.push(<h4 key={key}>{content}</h4>);
+      } else {
+        blocks.push(<h5 key={key}>{content}</h5>);
+      }
+      continue;
+    }
+
+    const ordered = /^\d+[.)]\s+(.*)$/.exec(line);
+    if (ordered) {
+      flushParagraph();
+      if (!list || !list.ordered) {
+        flushList();
+        list = { ordered: true, items: [] };
+      }
+      list.items.push(ordered[1]);
+      continue;
+    }
+
+    const bullet = /^[-*•]\s+(.*)$/.exec(line);
+    if (bullet) {
+      flushParagraph();
+      if (!list || list.ordered) {
+        flushList();
+        list = { ordered: false, items: [] };
+      }
+      list.items.push(bullet[1]);
+      continue;
+    }
+
+    flushList();
+    paragraph.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+  return <>{blocks}</>;
+}
+
+interface ModalProps {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+function Modal({ title, onClose, children }: ModalProps) {
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="modal-overlay" role="presentation" onClick={onClose}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button type="button" className="modal-close" onClick={onClose} aria-label="Закрыть">
+            ×
+          </button>
+        </div>
+        <div className="modal-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function TranscriptView({ transcript }: { transcript: Transcript }) {
+  if (transcript.segments.length > 0) {
+    return (
+      <div className="transcript-text">
+        {transcript.segments.map((segment, index) => (
+          <p key={index}>
+            <span className="transcript-time">{formatTimestamp(segment.start)}</span>
+            {segment.text}
+          </p>
+        ))}
+      </div>
+    );
+  }
+  return <p className="transcript-text">{transcript.text}</p>;
+}
+
 interface RecordingEntryProps {
   recording: RecordingItem;
   playing: { id: string; url: string } | null;
   busy: boolean;
   onPlay: (recording: RecordingItem) => void;
   onDelete: (recording: RecordingItem) => void;
+  onSummary: (recording: RecordingItem) => void;
+  onTranscript: (recording: RecordingItem) => void;
 }
 
-function RecordingEntry({ recording, playing, busy, onPlay, onDelete }: RecordingEntryProps) {
-  const transcript = recording.transcript;
+function RecordingEntry({
+  recording,
+  playing,
+  busy,
+  onPlay,
+  onDelete,
+  onSummary,
+  onTranscript,
+}: RecordingEntryProps) {
   return (
     <li className="call-item recording-item">
       <div className="recording-item-head">
@@ -98,29 +273,6 @@ function RecordingEntry({ recording, playing, busy, onPlay, onDelete }: Recordin
           {recording.summary_error ? `: ${recording.summary_error}` : ""}
         </p>
       )}
-      {recording.summary && (
-        <div className="recording-summary">
-          <h3>Краткое содержание</h3>
-          <p>{recording.summary}</p>
-        </div>
-      )}
-      {transcript && (transcript.text || transcript.segments.length > 0) && (
-        <details className="recording-transcript">
-          <summary>Расшифровка</summary>
-          {transcript.segments.length > 0 ? (
-            <ol>
-              {transcript.segments.map((segment, index) => (
-                <li key={index}>
-                  <span className="transcript-time">{formatTimestamp(segment.start)}</span>
-                  {segment.text}
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p>{transcript.text}</p>
-          )}
-        </details>
-      )}
       <div className="recording-item-actions">
         {recording.status === "uploaded" && (
           <button
@@ -132,6 +284,12 @@ function RecordingEntry({ recording, playing, busy, onPlay, onDelete }: Recordin
             {busy ? "Загрузка…" : "Прослушать"}
           </button>
         )}
+        <button type="button" className="secondary" onClick={() => onSummary(recording)}>
+          Краткое содержание
+        </button>
+        <button type="button" className="secondary" onClick={() => onTranscript(recording)}>
+          Расшифровка
+        </button>
         <button type="button" className="danger" disabled={busy} onClick={() => onDelete(recording)}>
           Удалить
         </button>
@@ -149,6 +307,9 @@ export default function AccountPage() {
   const [playing, setPlaying] = useState<{ id: string; url: string } | null>(null);
   const [busyRecordingId, setBusyRecordingId] = useState("");
   const [recordingError, setRecordingError] = useState("");
+  const [openCallId, setOpenCallId] = useState<string | null>(null);
+  const [summaryRecording, setSummaryRecording] = useState<RecordingItem | null>(null);
+  const [transcriptRecording, setTranscriptRecording] = useState<RecordingItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -222,6 +383,8 @@ export default function AccountPage() {
         })),
       );
       setPlaying((prev) => (prev?.id === recording.id ? null : prev));
+      setSummaryRecording((prev) => (prev?.id === recording.id ? null : prev));
+      setTranscriptRecording((prev) => (prev?.id === recording.id ? null : prev));
     } catch (err) {
       setRecordingError(err instanceof ApiError ? err.message : "Не удалось удалить запись");
     } finally {
@@ -261,6 +424,17 @@ export default function AccountPage() {
     calls.flatMap((call) => call.recordings.map((recording) => recording.id)),
   );
   const orphanRecordings = recordings.filter((recording) => !attachedRecordingIds.has(recording.id));
+  const openCall = calls.find((call) => call.room_id === openCallId) ?? null;
+
+  const recordingHandlers = (recording: RecordingItem) => ({
+    recording,
+    playing,
+    busy: busyRecordingId === recording.id,
+    onPlay: (item: RecordingItem) => void handlePlayRecording(item),
+    onDelete: (item: RecordingItem) => void handleDeleteRecording(item),
+    onSummary: (item: RecordingItem) => setSummaryRecording(item),
+    onTranscript: (item: RecordingItem) => setTranscriptRecording(item),
+  });
 
   return (
     <div className="page account-page">
@@ -297,7 +471,19 @@ export default function AccountPage() {
         ) : (
           <ul className="call-list">
             {calls.map((call) => (
-              <li className="call-item" key={call.room_id}>
+              <li
+                className="call-item clickable"
+                key={call.room_id}
+                role="button"
+                tabIndex={0}
+                onClick={() => setOpenCallId(call.room_id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setOpenCallId(call.room_id);
+                  }
+                }}
+              >
                 <div className="call-item-head">
                   <strong>{formatDate(call.created_at)}</strong>
                   <span className={`badge ${call.status}`}>
@@ -314,20 +500,11 @@ export default function AccountPage() {
                   </span>
                   {call.has_password && <span>Комната с паролем</span>}
                 </div>
-                {call.recordings.length > 0 && (
-                  <ul className="call-list call-recordings">
-                    {call.recordings.map((recording) => (
-                      <RecordingEntry
-                        key={recording.id}
-                        recording={recording}
-                        playing={playing}
-                        busy={busyRecordingId === recording.id}
-                        onPlay={(item) => void handlePlayRecording(item)}
-                        onDelete={(item) => void handleDeleteRecording(item)}
-                      />
-                    ))}
-                  </ul>
-                )}
+                <span className="call-item-hint">
+                  {call.recordings.length > 0
+                    ? `Записей: ${call.recordings.length} — открыть`
+                    : "Записей нет — открыть"}
+                </span>
               </li>
             ))}
           </ul>
@@ -339,17 +516,66 @@ export default function AccountPage() {
           <h1>Записи встреч</h1>
           <ul className="call-list">
             {orphanRecordings.map((recording) => (
-              <RecordingEntry
-                key={recording.id}
-                recording={recording}
-                playing={playing}
-                busy={busyRecordingId === recording.id}
-                onPlay={(item) => void handlePlayRecording(item)}
-                onDelete={(item) => void handleDeleteRecording(item)}
-              />
+              <RecordingEntry key={recording.id} {...recordingHandlers(recording)} />
             ))}
           </ul>
         </div>
+      )}
+
+      {openCall && (
+        <Modal
+          title={`Звонок от ${formatDate(openCall.created_at)}`}
+          onClose={() => setOpenCallId(null)}
+        >
+          <div className="call-item-meta">
+            <span>Длительность: {formatDuration(openCall.duration_seconds)}</span>
+            <span>
+              Участники:{" "}
+              {openCall.participants.length > 0
+                ? openCall.participants.map((p) => p.display_name).join(", ")
+                : "никто не подключался"}
+            </span>
+            {openCall.has_password && <span>Комната с паролем</span>}
+          </div>
+          {openCall.recordings.length === 0 ? (
+            <p className="call-item-empty">Записей у этого звонка нет.</p>
+          ) : (
+            <ul className="call-list">
+              {openCall.recordings.map((recording) => (
+                <RecordingEntry key={recording.id} {...recordingHandlers(recording)} />
+              ))}
+            </ul>
+          )}
+        </Modal>
+      )}
+
+      {summaryRecording && (
+        <Modal title="Краткое содержание" onClose={() => setSummaryRecording(null)}>
+          {summaryRecording.summary ? (
+            <div className="summary-content">{renderMarkdown(summaryRecording.summary)}</div>
+          ) : summaryRecording.summary_status === "processing" ? (
+            <p className="call-item-empty">Краткое содержание готовится…</p>
+          ) : summaryRecording.summary_status === "failed" ? (
+            <p className="error">
+              Не удалось подготовить краткое содержание
+              {summaryRecording.summary_error ? `: ${summaryRecording.summary_error}` : ""}
+            </p>
+          ) : (
+            <p className="call-item-empty">Краткое содержание пока недоступно.</p>
+          )}
+        </Modal>
+      )}
+
+      {transcriptRecording && (
+        <Modal title="Расшифровка" onClose={() => setTranscriptRecording(null)}>
+          {transcriptRecording.transcript ? (
+            <TranscriptView transcript={transcriptRecording.transcript} />
+          ) : transcriptRecording.summary_status === "processing" ? (
+            <p className="call-item-empty">Расшифровка готовится…</p>
+          ) : (
+            <p className="call-item-empty">Расшифровка пока недоступна.</p>
+          )}
+        </Modal>
       )}
     </div>
   );
