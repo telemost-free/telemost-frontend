@@ -481,6 +481,9 @@ select:focus {
 }
 
 .call-item.clickable {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -492,9 +495,23 @@ select:focus {
   outline: none;
 }
 
+.call-item-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.call-item-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6b7280;
+}
+
 .call-item-hint {
   font-size: 13px;
   color: #93c5fd;
+  align-self: flex-end;
 }
 
 .modal-overlay {
