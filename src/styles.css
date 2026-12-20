@@ -433,3 +433,49 @@ select:focus {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.call-recordings {
+  margin-top: 8px;
+  width: 100%;
+}
+
+.recording-note {
+  margin: 0;
+  font-size: 13px;
+  color: #a1a7b3;
+}
+
+.recording-summary h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.recording-summary p {
+  margin: 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+}
+
+.recording-transcript summary {
+  cursor: pointer;
+  font-size: 14px;
+  color: #a1a7b3;
+}
+
+.recording-transcript ol {
+  margin: 8px 0 0;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.transcript-time {
+  display: inline-block;
+  min-width: 44px;
+  margin-right: 8px;
+  color: #a1a7b3;
+  font-variant-numeric: tabular-nums;
+}
