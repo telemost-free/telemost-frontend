@@ -491,14 +491,19 @@ export default function AccountPage() {
                   </span>
                 </div>
                 <div className="call-item-meta">
-                  <span>Длительность: {formatDuration(call.duration_seconds)}</span>
-                  <span>
-                    Участники:{" "}
+                  <span className="call-item-meta-item">
+                    <span className="call-item-label">Длительность</span>
+                    {formatDuration(call.duration_seconds)}
+                  </span>
+                  <span className="call-item-meta-item">
+                    <span className="call-item-label">Участники</span>
                     {call.participants.length > 0
                       ? call.participants.map((p) => p.display_name).join(", ")
                       : "никто не подключался"}
                   </span>
-                  {call.has_password && <span>Комната с паролем</span>}
+                  {call.has_password && (
+                    <span className="call-item-meta-item">Комната с паролем</span>
+                  )}
                 </div>
                 <span className="call-item-hint">
                   {call.recordings.length > 0
