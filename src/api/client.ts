@@ -128,3 +128,77 @@ export async function getCallHistory(): Promise<CallHistoryItem[]> {
   const data = await request<{ calls: CallHistoryItem[] }>("/api/account/calls");
   return data.calls;
 }
+
+export interface RecordingItem {
+  id: string;
+  room_id: string;
+  status: string;
+  content_type: string | null;
+  size_bytes: number;
+  created_at: string;
+  uploaded_at: string | null;
+}
+
+export interface RecordingCreated extends RecordingItem {
+  upload_url: string;
+  upload_expires_in_seconds: number;
+}
+
+export interface RecordingDownloadUrl {
+  url: string;
+  expires_in_seconds: number;
+}
+
+export function createRecording(roomId: string, contentType?: string): Promise<RecordingCreated> {
+  return request<RecordingCreated>("/api/recordings", {
+    method: "POST",
+    body: JSON.stringify({ room_id: roomId, content_type: contentType ?? null }),
+  });
+}
+
+export function completeRecording(recordingId: string): Promise<RecordingItem> {
+  return request<RecordingItem>(
+    `/api/recordings/${encodeURIComponent(recordingId)}/complete`,
+    { method: "POST" },
+  );
+}
+
+export async function getRecordings(): Promise<RecordingItem[]> {
+  const data = await request<{ recordings: RecordingItem[] }>("/api/recordings");
+  return data.recordings;
+}
+
+export function getRecordingDownloadUrl(recordingId: string): Promise<RecordingDownloadUrl> {
+  return request<RecordingDownloadUrl>(
+    `/api/recordings/${encodeURIComponent(recordingId)}/download`,
+  );
+}
+
+export function deleteRecording(recordingId: string): Promise<void> {
+  return request<void>(`/api/recordings/${encodeURIComponent(recordingId)}`, {
+    method: "DELETE",
+  });
+}
+
+// Загрузка файла записи напрямую в MinIO по presigned-URL.
+// fetch с credentials и Content-Type здесь не подходит: бакет отдаёт свою подпись,
+// поэтому шлём «сырой» PUT без лишних заголовков.
+export async function uploadRecordingBlob(
+  uploadUrl: string,
+  blob: Blob,
+  contentType?: string,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(uploadUrl, {
+      method: "PUT",
+      body: blob,
+      headers: contentType ? { "Content-Type": contentType } : undefined,
+    });
+  } catch {
+    throw new ApiError(0, "Не удалось соединиться с хранилищем записей");
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, "Не удалось загрузить запись");
+  }
+}

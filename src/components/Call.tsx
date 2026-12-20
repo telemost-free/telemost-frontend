@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { getIceServers, roomWebSocketUrl } from "../api/client";
+import {
+  ApiError,
+  completeRecording,
+  createRecording,
+  getIceServers,
+  roomWebSocketUrl,
+  uploadRecordingBlob,
+} from "../api/client";
 import { ParticipantInfo, sendSignal, SignalingServerMessage } from "../lib/signaling";
 import { playJoinBeep } from "../lib/sound";
 import { preferVp8 } from "../lib/webrtc";
@@ -19,6 +26,45 @@ interface Peer {
   stream: MediaStream | null;
 }
 
+type RecState = "idle" | "starting" | "recording" | "uploading" | "done";
+
+function createAudioContext(): AudioContext {
+  const Ctor =
+    window.AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) throw new Error("Браузер не поддерживает запись звука");
+  return new Ctor();
+}
+
+function pickAudioMimeType(): string | undefined {
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
+function recordingButtonText(state: RecState): string {
+  switch (state) {
+    case "starting":
+      return "Подготовка записи…";
+    case "recording":
+      return "Остановить запись";
+    case "uploading":
+      return "Отправка записи…";
+    case "done":
+      return "Записать ещё раз";
+    default:
+      return "Начать запись";
+  }
+}
+
+function describeRecordingError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 401) return "Войдите в аккаунт, чтобы записывать встречу";
+    return error.message || "Сервис записи вернул ошибку";
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return "Не удалось записать встречу";
+}
+
 function signalingErrorText(code: string, message: string): string {
   if (code === "room_full") return "В комнате уже максимальное число участников";
   if (code === "invalid_password") return "Неверный пароль комнаты";
@@ -32,8 +78,16 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
   const [callError, setCallError] = useState("");
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(stream.getVideoTracks().length > 0);
+  const [recState, setRecState] = useState<RecState>("idle");
+  const [recError, setRecError] = useState("");
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingIdRef = useRef<string | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const mixDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const mixedStreamsRef = useRef<Map<MediaStream, MediaStreamAudioSourceNode>>(new Map());
+  const chunksRef = useRef<Blob[]>([]);
   const remoteVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const wsRef = useRef<WebSocket | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -41,6 +95,7 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const noticeTimerRef = useRef<number | null>(null);
+  const uploadUrlRef = useRef<string | null>(null);
 
   function showNotice(text: string) {
     setNotice(text);
@@ -52,6 +107,18 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
     pcsRef.current.get(peerId)?.close();
     pcsRef.current.delete(peerId);
     pendingIceRef.current.delete(peerId);
+    const remote = remoteStreamsRef.current.get(peerId);
+    if (remote) {
+      const source = mixedStreamsRef.current.get(remote);
+      if (source) {
+        try {
+          source.disconnect();
+        } catch {
+          // источник уже отключён
+        }
+        mixedStreamsRef.current.delete(remote);
+      }
+    }
     remoteStreamsRef.current.delete(peerId);
   }
 
@@ -240,6 +307,10 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
       for (const peerId of Array.from(pcsRef.current.keys())) {
         closePeer(peerId);
       }
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      }
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     };
   }, []);
@@ -259,6 +330,142 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
       }
     }
   }, [peers, speakerId]);
+
+  useEffect(() => {
+    if (recState !== "recording") return;
+    for (const remote of remoteStreamsRef.current.values()) {
+      attachStreamToMixer(remote);
+    }
+  }, [peers, recState]);
+
+  function attachStreamToMixer(audioStream: MediaStream) {
+    const ctx = audioContextRef.current;
+    const destination = mixDestinationRef.current;
+    if (!ctx || !destination) return;
+    if (mixedStreamsRef.current.has(audioStream)) return;
+    if (audioStream.getAudioTracks().length === 0) return;
+    const source = ctx.createMediaStreamSource(audioStream);
+    source.connect(destination);
+    mixedStreamsRef.current.set(audioStream, source);
+  }
+
+  function releaseMixer() {
+    for (const source of mixedStreamsRef.current.values()) {
+      try {
+        source.disconnect();
+      } catch {
+        // источник уже отключён
+      }
+    }
+    mixedStreamsRef.current.clear();
+    mixDestinationRef.current = null;
+    const ctx = audioContextRef.current;
+    audioContextRef.current = null;
+    if (ctx) {
+      try {
+        void ctx.close();
+      } catch {
+        // контекст уже закрыт
+      }
+    }
+  }
+
+  async function uploadRecording(mimeType: string) {
+    const id = recordingIdRef.current;
+    const uploadUrl = uploadUrlRef.current;
+    recordingIdRef.current = null;
+    uploadUrlRef.current = null;
+    recorderRef.current = null;
+    releaseMixer();
+
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    if (!id || !uploadUrl) {
+      setRecState("idle");
+      return;
+    }
+    if (chunks.length === 0) {
+      setRecError("Запись пустая — нечего отправлять");
+      setRecState("idle");
+      return;
+    }
+
+    setRecState("uploading");
+    try {
+      const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+      await uploadRecordingBlob(uploadUrl, blob, mimeType || undefined);
+      await completeRecording(id);
+      setRecError("");
+      setRecState("done");
+    } catch (error) {
+      setRecError(describeRecordingError(error));
+      setRecState("idle");
+    }
+  }
+
+  async function startRecording() {
+    if (recState === "starting" || recState === "recording" || recState === "uploading") return;
+    setRecError("");
+    setRecState("starting");
+    try {
+      if (typeof MediaRecorder === "undefined") {
+        throw new Error("Браузер не поддерживает запись звука");
+      }
+      const mimeType = pickAudioMimeType();
+      const recording = await createRecording(roomId, mimeType);
+
+      const ctx = createAudioContext();
+      audioContextRef.current = ctx;
+      // после await жест пользователя мог истечь — контекст стартует suspended
+      void ctx.resume();
+      const destination = ctx.createMediaStreamDestination();
+      mixDestinationRef.current = destination;
+      attachStreamToMixer(stream);
+      for (const remote of remoteStreamsRef.current.values()) {
+        attachStreamToMixer(remote);
+      }
+
+      const recorder = new MediaRecorder(
+        destination.stream,
+        mimeType ? { mimeType } : undefined,
+      );
+      recordingIdRef.current = recording.id;
+      uploadUrlRef.current = recording.upload_url;
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+      recorder.onerror = () => {
+        setRecError("Не удалось записать звук встречи");
+        recorderRef.current = null;
+        recordingIdRef.current = null;
+        uploadUrlRef.current = null;
+        releaseMixer();
+        setRecState("idle");
+      };
+      recorder.onstop = () => {
+        void uploadRecording(mimeType || "audio/webm");
+      };
+
+      recorder.start(1000);
+      setRecState("recording");
+    } catch (error) {
+      releaseMixer();
+      recorderRef.current = null;
+      recordingIdRef.current = null;
+      setRecError(describeRecordingError(error));
+      setRecState("idle");
+    }
+  }
+
+  function stopRecording() {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    }
+  }
 
   function toggleMic() {
     const next = !micOn;
@@ -287,6 +494,13 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
     <div className="call">
       {notice && <div className="notice">{notice}</div>}
       {callError && <div className="call-error">{callError}</div>}
+      {recError && <div className="call-error">{recError}</div>}
+      {recState === "recording" && (
+        <div className="notice">Идёт запись встречи — после остановки она уйдёт в расшифровку</div>
+      )}
+      {recState === "done" && (
+        <div className="notice">Запись отправлена, расшифровка появится в разделе встреч</div>
+      )}
       <div className={`call-grid${tiles === 1 ? " single" : ""}`}>
         <div className="tile">
           <video ref={localVideoRef} autoPlay playsInline muted />
@@ -320,6 +534,14 @@ export default function Call({ roomId, password, stream, displayName, speakerId,
         </button>
         <button type="button" className="secondary" onClick={toggleCam}>
           {camOn ? "Выключить камеру" : "Включить камеру"}
+        </button>
+        <button
+          type="button"
+          className={recState === "recording" ? "danger" : "secondary"}
+          onClick={recState === "recording" ? stopRecording : startRecording}
+          disabled={recState === "starting" || recState === "uploading"}
+        >
+          {recordingButtonText(recState)}
         </button>
         <button type="button" className="danger" onClick={leave}>
           Покинуть встречу

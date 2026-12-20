@@ -396,3 +396,40 @@ select:focus {
   font-size: 14px;
   color: #a1a7b3;
 }
+
+.badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #2a2e36;
+  color: #a1a7b3;
+  white-space: nowrap;
+}
+
+.badge.active,
+.badge.uploaded {
+  background: #14532d;
+  color: #86efac;
+}
+
+.recording-item {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.recording-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.recording-item audio {
+  width: 100%;
+}
+
+.recording-item-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
