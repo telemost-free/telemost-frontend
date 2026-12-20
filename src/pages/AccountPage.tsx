@@ -3,9 +3,13 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiError,
   CallHistoryItem,
+  deleteRecording,
   getCallHistory,
   getMe,
+  getRecordingDownloadUrl,
+  getRecordings,
   logout,
+  RecordingItem,
   UserInfo,
   yandexLoginUrl,
 } from "../api/client";
@@ -35,11 +39,27 @@ function formatDuration(seconds: number): string {
   return `${secs} с`;
 }
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+function recordingStatusText(status: string): string {
+  if (status === "uploaded") return "Готова";
+  if (status === "pending") return "Ожидает загрузки";
+  return status;
+}
+
 export default function AccountPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [user, setUser] = useState<UserInfo | null>(null);
   const [calls, setCalls] = useState<CallHistoryItem[]>([]);
+  const [recordings, setRecordings] = useState<RecordingItem[]>([]);
+  const [playing, setPlaying] = useState<{ id: string; url: string } | null>(null);
+  const [busyRecordingId, setBusyRecordingId] = useState("");
+  const [recordingError, setRecordingError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -58,9 +78,10 @@ export default function AccountPage() {
           return;
         }
         setUser(current);
-        const history = await getCallHistory();
+        const [history, recs] = await Promise.all([getCallHistory(), getRecordings()]);
         if (cancelled) return;
         setCalls(history);
+        setRecordings(recs);
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof ApiError ? err.message : "Не удалось загрузить историю звонков");
@@ -80,6 +101,36 @@ export default function AccountPage() {
       navigate("/");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Не удалось выйти");
+    }
+  }
+
+  async function handlePlayRecording(recording: RecordingItem) {
+    setRecordingError("");
+    setBusyRecordingId(recording.id);
+    try {
+      const { url } = await getRecordingDownloadUrl(recording.id);
+      setPlaying({ id: recording.id, url });
+    } catch (err) {
+      setRecordingError(
+        err instanceof ApiError ? err.message : "Не удалось получить ссылку на запись",
+      );
+    } finally {
+      setBusyRecordingId("");
+    }
+  }
+
+  async function handleDeleteRecording(recording: RecordingItem) {
+    if (!window.confirm("Удалить запись встречи?")) return;
+    setRecordingError("");
+    setBusyRecordingId(recording.id);
+    try {
+      await deleteRecording(recording.id);
+      setRecordings((prev) => prev.filter((item) => item.id !== recording.id));
+      setPlaying((prev) => (prev?.id === recording.id ? null : prev));
+    } catch (err) {
+      setRecordingError(err instanceof ApiError ? err.message : "Не удалось удалить запись");
+    } finally {
+      setBusyRecordingId("");
     }
   }
 
@@ -164,6 +215,55 @@ export default function AccountPage() {
                 </div>
               </li>
             ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="card account-recordings">
+        <h1>Записи встреч</h1>
+        {recordingError && <p className="error">{recordingError}</p>}
+        {recordings.length === 0 ? (
+          <p>Записей пока нет. Во время встречи нажмите «Начать запись» — запись появится здесь.</p>
+        ) : (
+          <ul className="call-list">
+            {recordings.map((recording) => {
+              const busy = busyRecordingId === recording.id;
+              return (
+                <li className="call-item recording-item" key={recording.id}>
+                  <div className="recording-item-head">
+                    <strong>{formatDate(recording.uploaded_at ?? recording.created_at)}</strong>
+                    <span className={`badge ${recording.status}`}>
+                      {recordingStatusText(recording.status)}
+                    </span>
+                  </div>
+                  <div className="call-item-meta">
+                    <span>Размер: {formatSize(recording.size_bytes)}</span>
+                    {recording.content_type && <span>{recording.content_type}</span>}
+                  </div>
+                  {playing?.id === recording.id && <audio controls autoPlay src={playing.url} />}
+                  <div className="recording-item-actions">
+                    {recording.status === "uploaded" && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => void handlePlayRecording(recording)}
+                      >
+                        {busy ? "Загрузка…" : "Прослушать"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => void handleDeleteRecording(recording)}
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
